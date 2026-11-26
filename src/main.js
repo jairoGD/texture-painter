@@ -592,6 +592,21 @@ const sidebar = element('aside', { className: 'sidebar' }, [
   ] }),
   propertiesPanel
 ]);
+toolsPanel.addEventListener('click', (event) => {
+  if (event.detail && event.target.closest('button')) scene.focusViewport();
+});
+propertiesBody.addEventListener('click', (event) => {
+  if (event.detail && event.target.closest('button')) scene.focusViewport();
+});
+let pointerCheckbox = null;
+propertiesBody.addEventListener('pointerdown', (event) => {
+  pointerCheckbox = event.target.closest('.ui-checkbox');
+  setTimeout(() => { pointerCheckbox = null; }, 0);
+});
+propertiesBody.addEventListener('change', (event) => {
+  if (pointerCheckbox?.contains(event.target) &&
+      event.target.matches('input[type="checkbox"]')) scene.focusViewport();
+});
 syncToolMode(nodeEditor.getState());
 
 const viewportHeader = element('div', { className: 'viewport-header' }, [

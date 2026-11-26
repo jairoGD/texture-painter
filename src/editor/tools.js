@@ -59,8 +59,11 @@ const strokeProfileControls = [
 ];
 export const TOOL_DEFINITIONS = [
   { id: 'brush', label: 'Brush', iconUrl: brushIcon,
-    usesColor: true, defaults: { size: 10, hardness: 100, opacity: 100, antialias: true },
-    controls: [editableSize, hardness, opacity, antialias] },
+    usesColor: true, defaults: { size: 10, hardness: 100, opacity: 100,
+      antialias: true, uvMargin: 5 },
+    controls: [editableSize, hardness, opacity, antialias,
+      { type: 'number', key: 'uvMargin', label: 'UV seam margin', min: 0,
+        max: 256, step: 1, unit: 'px' }] },
   { id: 'eraser', label: 'Eraser', iconUrl: eraserIcon,
     defaults: { size: 10, hardness: 100, opacity: 100, antialias: true },
     controls: [size, hardness, opacity, antialias] },

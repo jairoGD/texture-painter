@@ -136,6 +136,7 @@ export function surfaceWandTopology(geometry, materialIndex, width, height = wid
   }
   return {
     owners, portals, portalTiles,
+    islandForFace(face) { return face >= 0 && triangles.has(face) ? root(face) + 1 : 0; },
     islandAt(pixel) { return owners[pixel] ? root(owners[pixel] - 1) + 1 : 0; },
     seed(x, y, face) {
       const candidate = y * width + x;
@@ -153,5 +154,5 @@ export function surfaceWandTopology(geometry, materialIndex, width, height = wid
 
 function emptyTopology(owners) {
   return { owners, portals: new Map(), portalTiles: new Map(),
-    islandAt: () => 0, seed: () => -1, connected: () => false };
+    islandForFace: () => 0, islandAt: () => 0, seed: () => -1, connected: () => false };
 }

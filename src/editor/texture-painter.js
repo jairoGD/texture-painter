@@ -22,6 +22,7 @@ import { FILTER_CATEGORIES } from './filter-definitions.js';
 import { renderFilterRegion } from './filter-effects.js';
 import { combineWandMasks, wandSelectionMask } from './wand-selection.js';
 import { surfaceWandTopology } from './surface-wand-topology.js';
+import { surfaceIslandAlpha } from './surface-island-mask.js';
 import { lineStylePaths } from './line-style.js';
 import { scaleLayerRegion, selectionMaskForLayer, uvToLayerPixel } from './layer-space.js';
 import { projectGradient, rasterizeProjectedUv } from './gradient-projection.js';
@@ -565,22 +566,52 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
     return mask;
   }
 
-  function paintMaskForLayer(parent, surface, gutter = 0) {
-    const chosen = maskEnabled ? selectionMaskForLayer(selection, surface.canvas) : null;
-    const visible = visibilityMaskForLayer(parent, surface.canvas, gutter);
-    if (!visible || !chosen) return visible ?? chosen;
-    let combined = visible.combined.get(chosen);
+  function combinePaintMasks(first, second) {
+    if (!first || !second) return first ?? second;
+    first.combined ??= new WeakMap();
+    let combined = first.combined.get(second);
     if (combined) return combined;
     const canvas = document.createElement('canvas');
-    canvas.width = surface.canvas.width;
-    canvas.height = surface.canvas.height;
+    canvas.width = first.canvas.width;
+    canvas.height = first.canvas.height;
     const image = canvas.getContext('2d').createImageData(canvas.width, canvas.height);
-    for (let index = 0; index < visible.alpha.length; index++)
-      image.data[index * 4 + 3] = Math.round(visible.alpha[index] * chosen.alpha[index] / 255);
+    for (let index = 0; index < first.alpha.length; index++)
+      image.data[index * 4 + 3] = Math.round(first.alpha[index] * second.alpha[index] / 255);
     canvas.getContext('2d').putImageData(image, 0, 0);
     combined = maskPixels(canvas);
-    visible.combined.set(chosen, combined);
+    first.combined.set(second, combined);
     return combined;
+  }
+
+  function paintMaskForLayer(parent, surface, gutter = 0) {
+    const chosen = maskEnabled ? selectionMaskForLayer(selection, surface.canvas) : null;
+    return combinePaintMasks(visibilityMaskForLayer(parent, surface.canvas, gutter), chosen);
+  }
+
+  function surfacePaintMask(parent, surface, faceIndex, margin = 0) {
+    if (faceIndex == null) return paintMaskForLayer(parent, surface);
+    const topology = topologyFor(parent, surface.canvas);
+    const island = topology.islandForFace(faceIndex);
+    if (!island) return paintMaskForLayer(parent, surface);
+    topology.paintMasks ??= new Map();
+    const padding = Math.max(0, Math.min(256, Math.floor(Number(margin) || 0)));
+    const cached = topology.paintMasks.get(island);
+    let mask = cached?.padding === padding ? cached.mask : null;
+    if (!mask) {
+      const alpha = surfaceIslandAlpha(topology, faceIndex,
+        surface.canvas.width, surface.canvas.height, padding);
+      const canvas = document.createElement('canvas');
+      canvas.width = surface.canvas.width;
+      canvas.height = surface.canvas.height;
+      const context = canvas.getContext('2d');
+      const image = context.createImageData(canvas.width, canvas.height);
+      for (let index = 0; index < alpha.length; index++) image.data[index * 4 + 3] = alpha[index];
+      context.putImageData(image, 0, 0);
+      mask = { canvas, alpha, bounds: { left: 0, top: 0,
+        right: canvas.width, bottom: canvas.height } };
+      topology.paintMasks.set(island, { padding, mask });
+    }
+    return combinePaintMasks(mask, paintMaskForLayer(parent, surface));
   }
 
   function surfaceAt(hit) {
@@ -1309,11 +1340,14 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
       smudgeState = previous && previousHit?.object === hit.object && nearbyIn3D ?
         previousHit.smudgeState ?? {} : {};
     }
+    const parent = findSurface(surface.id);
     apply({ kind, surface, point, previous: continuous ? previous : null,
-      options: { ...options }, mask: paintMaskForLayer(findSurface(surface.id), surface),
+      options: { ...options }, mask: mode === 'surface' && kind !== 'blur' ?
+        surfacePaintMask(parent, surface, hit.faceIndex, options.uvMargin) :
+        paintMaskForLayer(parent, surface),
       isolateBlur, smudgeState, faceIndex: hit.faceIndex,
       topology: kind === 'blur' && !smudge && mode === 'surface' ?
-        topologyFor(findSurface(surface.id), surface.canvas) : null });
+        topologyFor(parent, surface.canvas) : null });
     return smudge ? { ...hit, smudgeState } : hit;
   }
 
@@ -1654,7 +1688,9 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
               previous: connected ? previousPoint : point,
               options: options.brushProfile === 'tapered' ?
                 { ...options, profileFrom, profileTo } : options,
-              mask: paintMaskForLayer(findSurface(surface.id), surface) };
+              mask: mode === 'surface' ?
+                surfacePaintMask(findSurface(surface.id), surface, hit.faceIndex) :
+                paintMaskForLayer(findSurface(surface.id), surface) };
             commands.push(segment);
           }
         } else if (connected) {
@@ -1662,7 +1698,9 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
           if (options.brushProfile === 'tapered') segment.options.profileTo = profileTo;
         } else {
           segment = { kind: 'line', surface, point, previous: point, options,
-            mask: paintMaskForLayer(findSurface(surface.id), surface) };
+            mask: mode === 'surface' ?
+              surfacePaintMask(findSurface(surface.id), surface, hit.faceIndex) :
+              paintMaskForLayer(findSurface(surface.id), surface) };
           commands.push(segment);
         }
         previousHit = hit;

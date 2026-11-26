@@ -1848,6 +1848,7 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
   }
   function bindRendererCanvas(canvas) {
     canvas.tabIndex = -1;
+    canvas.addEventListener('pointerdown', () => canvas.focus({ preventScroll: true }), true);
     canvas.addEventListener('contextmenu', (event) => event.preventDefault());
     canvas.addEventListener('pointerenter', moveBrushCursor);
     canvas.addEventListener('pointermove', moveBrushCursor, true);
@@ -2184,6 +2185,7 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
   }
 
   return {
+    focusViewport: () => renderer.domElement.focus({ preventScroll: true }),
     importModel,
     newProject, exportProjectData, restoreProjectData,
     bakeAmbientOcclusion,
