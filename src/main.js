@@ -1,5 +1,5 @@
 import { createScene } from './editor/scene.js';
-import { setTextureResolution } from './editor/texture-resolution.js';
+import { setTextureResolution, TEXTURE_RESOLUTIONS } from './editor/texture-resolution.js';
 import { listRecent, parseProject, PROJECT_VERSION, projectFileName,
   existingProjectFileAvailable, getModelHandle, removeRecent, saveModelHandle,
   saveRecent, writeProjectFile } from './editor/project-file.js';
@@ -14,6 +14,7 @@ import { createTextureExportDialog } from './ui/texture-export-dialog.js';
 import { createLightGizmo } from './ui/light-gizmo.js';
 import { createModelRelinkDialog, MODEL_ACCEPT, MODEL_PICKER } from './ui/model-relink.js';
 import { createSelectionSizeDialog } from './ui/selection-size-dialog.js';
+import { createResolutionWarning } from './ui/resolution-warning.js';
 import { createFilterDialog } from './ui/filter-dialog.js';
 import { createBakeDialog } from './ui/bake-dialog.js';
 import { FILTER_CATEGORIES } from './editor/filter-definitions.js';
@@ -250,16 +251,26 @@ async function chooseModelFile() {
   }
 }
 
+let recentProjects = [];
 const fileMenu = dropdown({ label: 'File', items: [
   { label: 'New Project', onSelect: () => {
     projectHome.show(Boolean(projectId));
     projectHome.showNew();
   } },
   { label: 'Open Project', onSelect: chooseProjectFile },
+  { type: 'submenu', label: 'Recent Projects', getItems: () =>
+    recentProjects.map((record) => ({ label: record.name,
+      onSelect: () => openRecent(record) })) },
   { label: 'Save Project', shortcut: 'Ctrl+S', getDisabled: () => !projectId, onSelect: saveProject },
   { label: 'Save Project As', getDisabled: () => !projectId, onSelect: () => saveProject(true) },
   { type: 'separator' },
   { label: 'Import Model', onSelect: chooseModelFile },
+  { type: 'separator' },
+  { type: 'select', label: 'Texture Resolution',
+    options: TEXTURE_RESOLUTIONS.map((resolution) => ({
+      value: String(resolution), label: `${resolution} × ${resolution}` })),
+    getValue: () => scene.getTextureResolution(),
+    onSelect: (value) => changeTextureResolution(Number(value)) },
   { label: 'Export Texture', getDisabled: () => !projectId,
     onSelect: () => textureExportDialog.open() }
 ] });
@@ -379,6 +390,7 @@ function applySelectionSize(mode, amount, unit = scene.getSelectionUnit()) {
 }
 
 const selectionSizeDialog = createSelectionSizeDialog({ onApply: applySelectionSize });
+const resolutionWarning = createResolutionWarning();
 
 document.addEventListener('keydown', (event) => {
   const key = event.key.toLowerCase();
@@ -639,6 +651,8 @@ function chooseProjectFile() {
 
 async function resolveProjectModel(model) {
   if (model.kind === 'starter') return { file: null, handle: null, relinked: false };
+  if (model.referenceId === 'builtin:apple')
+    return { file: await defaultModelFile(), handle: null, relinked: false };
   let handle = null;
   try { handle = await getModelHandle(model.referenceId); }
   catch { /* The model can still be located manually. */ }
@@ -651,6 +665,38 @@ async function resolveProjectModel(model) {
   const choice = await modelRelink.prompt(model.name, handle);
   if (!choice) throw new DOMException('Project opening cancelled.', 'AbortError');
   return { ...choice, relinked: true };
+}
+
+async function changeTextureResolution(resolution) {
+  const current = scene.getTextureResolution();
+  if (loadingProject || current === resolution) return false;
+  if (resolution < current && !await resolutionWarning.open(current, resolution))
+    return false;
+  const before = scene.exportProjectData();
+  const editor = { nodes: nodeEditor.getProjectState(), palette: palette.getState(),
+    activeTool, toolSettings: structuredClone(toolSettings) };
+  const file = scene.getModelFile();
+  let changed = false;
+  loadingProject = true;
+  setStatus(`Changing texture resolution to ${resolution} × ${resolution}…`);
+  try {
+    await scene.restoreProjectData({ ...before, resolution }, file);
+    restoreEditorSettings(editor, before.view);
+    changed = true;
+    setStatus(`Texture resolution: ${resolution} × ${resolution}`);
+    return true;
+  } catch (error) {
+    try {
+      await scene.restoreProjectData(before, file);
+      restoreEditorSettings(editor, before.view);
+    } catch { /* Keep the error visible if restoration also fails. */ }
+    setStatus(error.message || 'Could not change texture resolution.', true);
+    return false;
+  } finally {
+    loadingProject = false;
+    if (changed) markDirty();
+    fileMenu.refresh();
+  }
 }
 
 async function openProjectFromPicker() {
@@ -896,8 +942,9 @@ async function saveProject(saveAs = false, retriedMissingFile = false) {
   setStatus(`Saving ${handle.name}…`);
   try {
     const modelSource = scene.getModelSource();
-    let modelLinkStored = modelSource.kind === 'starter';
-    if (modelSource.kind !== 'starter' && currentModelHandle) {
+    let modelLinkStored = modelSource.kind === 'starter' ||
+      modelSource.referenceId === 'builtin:apple';
+    if (!modelLinkStored && currentModelHandle) {
       try {
         await saveModelHandle(modelSource.referenceId, currentModelHandle);
         modelLinkStored = true;
@@ -931,7 +978,11 @@ async function saveProject(saveAs = false, retriedMissingFile = false) {
 }
 
 async function refreshRecent() {
-  try { projectHome.setRecents(await listRecent()); }
+  try {
+    recentProjects = await listRecent();
+    projectHome.setRecents(recentProjects);
+    fileMenu.refresh();
+  }
   catch { projectHome.setMessage('Recent projects are unavailable in this browser. You can still open .tp3d files.'); }
 }
 
@@ -961,6 +1012,7 @@ async function openRecent(record) {
     await openProject(parseProject(record.document), null, record);
   } catch (error) {
     projectHome.setMessage(error.message || 'Could not read recent project.');
+    setStatus(error.message || 'Could not read recent project.', true);
   }
 }
 
@@ -982,6 +1034,34 @@ document.addEventListener('visibilitychange', () => {
 
 app.append(header, workspace, footer, fileInput, projectInput, texturePreview.element,
   projectHome.element, modelRelink.element, selectionSizeDialog.element, filterDialog.element,
-  bakeDialog.element,
+  bakeDialog.element, resolutionWarning.element,
   textureExportDialog.element);
+projectHome.hide();
+async function defaultModelFile() {
+  if (typeof __DEFAULT_MODEL_DATA__ !== 'undefined') {
+    const bytes = Uint8Array.from(atob(__DEFAULT_MODEL_DATA__),
+      (character) => character.charCodeAt(0));
+    return new File([bytes], 'apple.glb', { type: 'model/gltf-binary' });
+  }
+  const response = await fetch('./app/apple.glb');
+  if (!response.ok) throw new Error('The default apple model could not be loaded.');
+  return new File([await response.blob()], 'apple.glb', { type: 'model/gltf-binary' });
+}
+async function openInitialEditor() {
+  loadingProject = true;
+  setStatus('Loading apple.glb…');
+  try {
+    await scene.importModel(await defaultModelFile(), 'builtin:apple');
+    restoreEditorSettings();
+    projectId = crypto.randomUUID();
+    projectName = 'Untitled Project';
+    projectTag.textContent = projectName;
+    dirty = false;
+    setStatus('Ready to paint · 1024 × 1024');
+    fileMenu.refresh();
+  } catch (error) {
+    setStatus(error.message || 'Could not load the default model.', true);
+  } finally { loadingProject = false; }
+}
+void openInitialEditor();
 refreshRecent();

@@ -43,5 +43,6 @@ await build({
       }));
     }
   }],
-  define: { __FILE_WORKER_SOURCES__: JSON.stringify(workers) }
+  define: { __FILE_WORKER_SOURCES__: JSON.stringify(workers),
+    __DEFAULT_MODEL_DATA__: JSON.stringify((await readFile('app/apple.glb')).toString('base64')) }
 });

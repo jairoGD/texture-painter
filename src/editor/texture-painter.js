@@ -23,6 +23,7 @@ import { renderFilterRegion } from './filter-effects.js';
 import { combineWandMasks, wandSelectionMask } from './wand-selection.js';
 import { surfaceWandTopology } from './surface-wand-topology.js';
 import { surfaceIslandAlpha } from './surface-island-mask.js';
+import { padProjectedLine } from './projected-stroke-gutter.js';
 import { lineStylePaths } from './line-style.js';
 import { scaleLayerRegion, selectionMaskForLayer, uvToLayerPixel } from './layer-space.js';
 import { projectGradient, rasterizeProjectedUv } from './gradient-projection.js';
@@ -1321,7 +1322,7 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
     return true;
   }
 
-  function paint(hit, kind, previousHit, options, mode = 'surface') {
+  function paint(hit, kind, previousHit, options, mode = 'surface', projection = null) {
     const surface = surfaceAt(hit);
     if (!surface) return null;
     if (selection && maskEnabled && surface !== selection.surface) return null;
@@ -1341,12 +1342,14 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
         previousHit.smudgeState ?? {} : {};
     }
     const parent = findSurface(surface.id);
+    const surfaceStroke = (mode === 'surface' || projection) && kind !== 'blur';
     apply({ kind, surface, point, previous: continuous ? previous : null,
-      options: { ...options }, mask: mode === 'surface' && kind !== 'blur' ?
+      options: { ...options }, mask: surfaceStroke && !projection ?
         surfacePaintMask(parent, surface, hit.faceIndex, options.uvMargin) :
         paintMaskForLayer(parent, surface),
-      isolateBlur, smudgeState, faceIndex: hit.faceIndex,
-      topology: kind === 'blur' && !smudge && mode === 'surface' ?
+      baseMask: surfaceStroke ? paintMaskForLayer(parent, surface) : null,
+      isolateBlur, smudgeState, faceIndex: hit.faceIndex, projection,
+      topology: (mode === 'surface' || projection) && (!smudge || surfaceStroke) ?
         topologyFor(parent, surface.canvas) : null });
     return smudge ? { ...hit, smudgeState } : hit;
   }
@@ -1479,6 +1482,25 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
     const after = new ImageData(new Uint8ClampedArray(before.data), canvas.width, canvas.height);
     const bounds = { left: canvas.width, top: canvas.height, right: 0, bottom: 0 };
     let changed = false;
+    const strokePixels = options.uvMargin > 0 ? new Map() : null;
+    const writeColor = (pixel, color) => {
+      const sourceAlpha = color[3] / 255 * (mask ? mask[pixel] / 255 : 1);
+      if (sourceAlpha <= 0) return;
+      const offset = pixel * 4;
+      const destAlpha = after.data[offset + 3] / 255;
+      const resultAlpha = sourceAlpha + destAlpha * (1 - sourceAlpha);
+      for (let channel = 0; channel < 3; channel++) {
+        after.data[offset + channel] = Math.round((color[channel] * sourceAlpha +
+          after.data[offset + channel] * destAlpha * (1 - sourceAlpha)) / resultAlpha);
+      }
+      after.data[offset + 3] = Math.round(resultAlpha * 255);
+      changed = true;
+      const x = pixel % canvas.width, y = (pixel / canvas.width) | 0;
+      bounds.left = Math.min(bounds.left, x);
+      bounds.top = Math.min(bounds.top, y);
+      bounds.right = Math.max(bounds.right, x + 1);
+      bounds.bottom = Math.max(bounds.bottom, y + 1);
+    };
     const project = (viewCamera, visibility, plane, side, includePlane, flipped) =>
       rasterizeProjectedUv({ mesh: face.mesh, materialIndex: face.materialIndex,
         camera: viewCamera, width: canvas.width, height: canvas.height,
@@ -1494,25 +1516,19 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
         const color = sampleCurveTexturePixel(sampler,
           flipped ? viewport.width - sx : sx, sy, footprint);
         if (!color) return;
-        const sourceAlpha = color[3] / 255 * (mask ? mask[pixel] / 255 : 1);
-        if (sourceAlpha <= 0) return;
-        const offset = pixel * 4;
-        const destAlpha = after.data[offset + 3] / 255;
-        const resultAlpha = sourceAlpha + destAlpha * (1 - sourceAlpha);
-        for (let channel = 0; channel < 3; channel++) {
-          after.data[offset + channel] = Math.round((color[channel] * sourceAlpha +
-            after.data[offset + channel] * destAlpha * (1 - sourceAlpha)) / resultAlpha);
-        }
-        after.data[offset + 3] = Math.round(resultAlpha * 255);
-        changed = true;
-        const x = pixel % canvas.width, y = (pixel / canvas.width) | 0;
-        bounds.left = Math.min(bounds.left, x);
-        bounds.top = Math.min(bounds.top, y);
-        bounds.right = Math.max(bounds.right, x + 1);
-        bounds.bottom = Math.max(bounds.bottom, y + 1);
+        if (strokePixels && color[3] && (!mask || mask[pixel]))
+          strokePixels.set(pixel, color);
+        writeColor(pixel, color);
       });
     project(camera, visibleUv, mirror?.plane ?? null, mirror?.side ?? null, true, false);
     if (mirror) project(mirror.camera, mirror.visibleUv, mirror.plane, -mirror.side, false, true);
+    if (strokePixels?.size) {
+      const originals = new Set(strokePixels.keys());
+      padProjectedLine(strokePixels, topologyFor(parent, canvas), canvas.width,
+        canvas.height, Math.min(256, Math.floor(options.uvMargin)), mask);
+      for (const [pixel, color] of strokePixels)
+        if (!originals.has(pixel)) writeColor(pixel, color);
+    }
     if (!changed) return false;
     const width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
     const beforePatch = context.createImageData(width, height);
@@ -1542,6 +1558,9 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
     const projected = projectSurfaceCurve(path, image, options, canvas.width,
       canvas.height, mask, mirror);
     if (!projected.size) return false;
+    if (options.uvMargin > 0) padProjectedLine(projected,
+      topologyFor(parent, canvas), canvas.width, canvas.height,
+      Math.min(256, Math.floor(options.uvMargin)), mask);
     const bounds = { left: canvas.width, top: canvas.height, right: 0, bottom: 0 };
     for (const pixel of projected.keys()) {
       const x = pixel % canvas.width, y = (pixel / canvas.width) | 0;
@@ -1601,11 +1620,48 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
     const styledUv = mode === 'uv' && !preservePath && options.lineStyle &&
       options.lineStyle !== 'solid';
     linePreview = { options: { ...options }, mode,
-      preservePath: preservePath || styledUv || options.lineStyle === 'wavy' ||
+      preservePath: preservePath || mode === 'surface' || styledUv || options.lineStyle === 'wavy' ||
         options.brushProfile === 'tapered',
       styledUv, before: new Map(),
       lastDirty: new Map(), commands: [] };
     updateLine([[hit], mirroredHit ? [mirroredHit] : []]);
+    return true;
+  }
+
+  function beginProjectedLine(hit, options, capture, radius, start) {
+    const surface = surfaceAt(hit);
+    if (!surface || !capture || !radius ||
+        (selection && maskEnabled && surface !== selection.surface)) return false;
+    commitFloatingSelection();
+    linePreview = { options: { ...options }, projected: { surface, capture, radius },
+      before: new Map(), lastDirty: new Map(), commands: [], changed: false };
+    updateProjectedLine([[start]]);
+    return true;
+  }
+
+  function updateProjectedLine(paths) {
+    if (!linePreview?.projected) return false;
+    const { before, lastDirty, projected, options } = linePreview;
+    const { surface, capture, radius } = projected;
+    for (const regions of lastDirty.values()) {
+      const image = before.get(surface);
+      for (const region of regions) {
+        surface.context.putImageData(image, 0, 0, region.left, region.top,
+          region.right - region.left, region.bottom - region.top);
+        surface.requestComposite(region);
+      }
+    }
+    if (!before.has(surface)) before.set(surface, surface.context.getImageData(0, 0,
+      surface.canvas.width, surface.canvas.height));
+    const parent = findSurface(surface.id);
+    const command = { kind: 'line', surface, point: { x: 0, y: 0 }, options,
+      projection: { capture, radius, paths },
+      topology: topologyFor(parent, surface.canvas),
+      baseMask: paintMaskForLayer(parent, surface) };
+    linePreview.commands = [command];
+    linePreview.changed = executePaintCommand(command);
+    linePreview.lastDirty = new Map();
+    if (linePreview.changed) linePreview.lastDirty.set(surface, command.dirtyRegions);
     return true;
   }
 
@@ -1688,8 +1744,14 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
               previous: connected ? previousPoint : point,
               options: options.brushProfile === 'tapered' ?
                 { ...options, profileFrom, profileTo } : options,
+              faceIndex: hit.faceIndex,
+              topology: mode === 'surface' ?
+                topologyFor(findSurface(surface.id), surface.canvas) : null,
+              baseMask: mode === 'surface' ?
+                paintMaskForLayer(findSurface(surface.id), surface) : null,
               mask: mode === 'surface' ?
-                surfacePaintMask(findSurface(surface.id), surface, hit.faceIndex) :
+                surfacePaintMask(findSurface(surface.id), surface, hit.faceIndex,
+                  options.uvMargin) :
                 paintMaskForLayer(findSurface(surface.id), surface) };
             commands.push(segment);
           }
@@ -1699,7 +1761,8 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
         } else {
           segment = { kind: 'line', surface, point, previous: point, options,
             mask: mode === 'surface' ?
-              surfacePaintMask(findSurface(surface.id), surface, hit.faceIndex) :
+              surfacePaintMask(findSurface(surface.id), surface, hit.faceIndex,
+                options.uvMargin) :
               paintMaskForLayer(findSurface(surface.id), surface) };
           commands.push(segment);
         }
@@ -1715,9 +1778,10 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
         linePreview.changed = true;
         let regions = linePreview.lastDirty.get(command.surface);
         if (!regions) linePreview.lastDirty.set(command.surface, regions = []);
-        addDirtyRegion(regions, commandBounds(command,
-          command.surface.canvas.width, command.surface.canvas.height),
-        command.surface.canvas.width, command.surface.canvas.height);
+        for (const region of command.dirtyRegions ?? [commandBounds(command,
+          command.surface.canvas.width, command.surface.canvas.height)])
+          addDirtyRegion(regions, region,
+            command.surface.canvas.width, command.surface.canvas.height);
       }
     }
     return true;
@@ -2258,8 +2322,8 @@ export function createTexturePainter(initialRenderer, onGraphHistoryApplied,
     selectVertexElements, getVertexSelection, clearVertexSelection,
     canEditVertexSelection, editVertexSelection,
     materialVertexIndices, applyGradient, applyCurveTexture, applyStamp,
-    applySurfaceCurve, beginLine, beginThroughLine,
-    updateLine, commitLine, cancelLine,
+    applySurfaceCurve, beginLine, beginProjectedLine, beginThroughLine,
+    updateLine, updateProjectedLine, commitLine, cancelLine,
     canPaintAt: (hit) => {
       const surface = surfaceAt(hit);
       return !!surface && (!selection || !maskEnabled || surface === selection.surface);

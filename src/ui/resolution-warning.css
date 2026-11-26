@@ -1,0 +1,11 @@
+.resolution-warning { position: fixed; inset: 0; z-index: 90; display: grid;
+  place-items: center; background: #0009; }
+.resolution-warning[hidden] { display: none; }
+.resolution-warning__card { width: min(390px, calc(100vw - 32px)); padding: 22px;
+  border: 1px solid var(--border-control); border-radius: 12px;
+  background: var(--surface-panel); box-shadow: 0 22px 60px #0009; }
+.resolution-warning__card h2 { margin: 0 0 12px; font-size: 16px;
+  color: var(--text-primary); }
+.resolution-warning__message { margin: 0 0 20px; color: var(--text-muted);
+  font-size: 13px; line-height: 1.5; }
+.resolution-warning__actions { display: flex; justify-content: flex-end; gap: 8px; }

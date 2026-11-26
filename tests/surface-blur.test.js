@@ -72,6 +72,33 @@ test('surface blur samples color across a UV seam while UV blur does not', () =>
   'the remote island must be included in compositing and undo');
 });
 
+test('a projected Blur command updates both UV islands in one pass', () => {
+  const width = 64;
+  const topology = surfaceWandTopology(seamGeometry(), 0, width);
+  const portal = [...topology.portals.keys()].find((index) =>
+    topology.owners[index] === 1);
+  const remote = [...topology.portals.get(portal)].find((index) =>
+    topology.owners[index] === 2);
+  const { surface, pixels } = paintSurface(width, topology);
+  const buffer = new Uint8Array(3 * 4).fill(255);
+  for (const [screenX, pixel] of [[0, portal], [1, remote]]) {
+    const u = Math.round(((pixel % width + 0.5) / width) * 65534);
+    const v = Math.round((1 - (Math.floor(pixel / width) + 0.5) / width) * 65534);
+    buffer.set([u >> 8, u & 255, v >> 8, v & 255], screenX * 4);
+  }
+  const command = { kind: 'blur', surface, topology,
+    point: { x: portal % width + 0.5, y: Math.floor(portal / width) + 0.5 },
+    projection: { capture: { buffer, width: 3, height: 1 },
+      center: { x: 0.5, y: 0.5 }, previousCenter: { x: 1.5, y: 0.5 },
+      radius: 1 },
+    options: { mode: 'normal', size: 9, spread: 4,
+      hardness: 100, strength: 100 } };
+  assert.equal(executePaintCommand(command), true);
+  assert.ok(pixels[portal * 4 + 2] > 0);
+  assert.ok(pixels[remote * 4] > 0);
+  assert.ok(command.dirtyRegions.length > 0);
+});
+
 test('isolated selection prevents surface blur from sampling across its boundary', () => {
   const width = 64;
   const topology = surfaceWandTopology(seamGeometry(), 0, width);

@@ -202,6 +202,57 @@ export function dropdown({ label, items }) {
     attributes: { role: 'menu' } },
     items.map((item) => {
       if (item.type === 'separator') return element('hr', { className: 'ui-dropdown__separator', attributes: { role: 'separator' } });
+      if (item.type === 'select') {
+        const input = element('select', { className: 'ui-dropdown__select-input',
+          attributes: { 'aria-label': item.label },
+          on: { change: async (event) => {
+            await item.onSelect(event.target.value);
+            refresh();
+            if (!item.keepOpen) close();
+          } } }, item.options.map((choice) => element('option', {
+          text: choice.label, attributes: { value: choice.value }
+        })));
+        const option = element('label', { className: 'ui-dropdown__select' }, [
+          element('span', { text: item.label }), input
+        ]);
+        option._menuItem = item;
+        option._selectInput = input;
+        return option;
+      }
+      if (item.type === 'submenu') {
+        const list = element('div', { className: 'ui-dropdown__submenu-list',
+          attributes: { role: 'menu', 'aria-label': item.label } });
+        const toggle = button({ label: item.label, variant: 'menu-item',
+          onClick: () => setOpen(true) });
+        toggle.setAttribute('aria-haspopup', 'menu');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.append(element('span', { className: 'ui-dropdown__submenu-arrow', text: '▸' }));
+        list.hidden = true;
+        const option = element('div', { className: 'ui-dropdown__submenu' }, [toggle, list]);
+        const setOpen = (open) => {
+          list.hidden = !open;
+          toggle.setAttribute('aria-expanded', String(open));
+        };
+        option.addEventListener('pointerenter', () => setOpen(true));
+        option.addEventListener('pointerleave', () => setOpen(false));
+        toggle.addEventListener('keydown', (event) => {
+          if (event.key === 'ArrowRight') {
+            event.preventDefault();
+            setOpen(true);
+            list.querySelector('button')?.focus();
+          }
+        });
+        list.addEventListener('keydown', (event) => {
+          if (event.key === 'ArrowLeft') {
+            event.preventDefault();
+            setOpen(false);
+            toggle.focus();
+          }
+        });
+        option._menuItem = item;
+        option._submenuList = list;
+        return option;
+      }
       if (item.type === 'color') {
         const input = element('input', { className: 'ui-dropdown__color-input',
           attributes: { type: 'color', 'aria-label': item.label },
@@ -233,6 +284,18 @@ export function dropdown({ label, items }) {
     for (const option of menu.children) {
       const item = option._menuItem;
       if (item?.getValue && option._colorInput) option._colorInput.value = item.getValue();
+      if (item?.getValue && option._selectInput) option._selectInput.value = String(item.getValue());
+      if (item?.getItems && option._submenuList) {
+        const entries = item.getItems();
+        option._submenuList.replaceChildren(...(entries.length ? entries.map((entry) => {
+          const entryButton = button({ label: entry.label, variant: 'menu-item', onClick: () => {
+            entry.onSelect();
+            close();
+          } });
+          entryButton.setAttribute('role', 'menuitem');
+          return entryButton;
+        }) : [element('span', { className: 'ui-dropdown__empty', text: 'No recent projects' })]));
+      }
       if (item?.getChecked) option.setAttribute('aria-checked', String(item.getChecked()));
       if (item?.getDisabled) option.disabled = item.getDisabled();
     }
@@ -240,6 +303,10 @@ export function dropdown({ label, items }) {
   const close = () => {
     root.classList.remove('is-open');
     trigger.setAttribute('aria-expanded', 'false');
+    for (const option of menu.children) if (option._submenuList) {
+      option._submenuList.hidden = true;
+      option.querySelector('button')?.setAttribute('aria-expanded', 'false');
+    }
   };
   trigger.addEventListener('click', () => {
     const wasOpen = root.classList.contains('is-open');

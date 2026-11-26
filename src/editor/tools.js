@@ -17,6 +17,8 @@ const editableSize = { ...fineSize, max: 500, editable: true };
 const hardness = { type: 'slider', key: 'hardness', label: 'Hardness', min: 0, max: 100, step: 1, unit: '%' };
 const opacity = { type: 'slider', key: 'opacity', label: 'Opacity', min: 1, max: 100, step: 1, unit: '%' };
 const antialias = { type: 'checkbox', key: 'antialias', label: 'Antialiasing' };
+const uvMargin = { type: 'number', key: 'uvMargin', label: 'UV seam margin',
+  min: 0, max: 256, step: 1, unit: 'px' };
 const lineStyleDefaults = { lineStyle: 'solid', dashLength: 16, dashGap: 8,
   waveHeight: 8, waveSpacing: 32 };
 const lineStyleControls = [
@@ -61,9 +63,7 @@ export const TOOL_DEFINITIONS = [
   { id: 'brush', label: 'Brush', iconUrl: brushIcon,
     usesColor: true, defaults: { size: 10, hardness: 100, opacity: 100,
       antialias: true, uvMargin: 5 },
-    controls: [editableSize, hardness, opacity, antialias,
-      { type: 'number', key: 'uvMargin', label: 'UV seam margin', min: 0,
-        max: 256, step: 1, unit: 'px' }] },
+    controls: [editableSize, hardness, opacity, antialias, uvMargin] },
   { id: 'eraser', label: 'Eraser', iconUrl: eraserIcon,
     defaults: { size: 10, hardness: 100, opacity: 100, antialias: true },
     controls: [size, hardness, opacity, antialias] },
@@ -72,19 +72,20 @@ export const TOOL_DEFINITIONS = [
     controls: [{ type: 'slider', key: 'tolerance', label: 'Tolerance', min: 0, max: 100, step: 1, unit: '%' }, opacity] },
   { id: 'line', label: 'Line', iconUrl: lineIcon,
     usesColor: true, defaults: { size: 2, hardness: 100, opacity: 100, antialias: true,
-      ...lineStyleDefaults, ...textureStyleDefaults, ...strokeProfileDefaults },
-    controls: [editableSize, hardness, opacity, antialias, ...textureStyleControls,
+      ...lineStyleDefaults, ...textureStyleDefaults, ...strokeProfileDefaults,
+      uvMargin: 5 },
+    controls: [editableSize, hardness, opacity, antialias, uvMargin, ...textureStyleControls,
       ...strokeProfileControls] },
   { id: 'curve', label: 'Curve', iconUrl: curveIcon,
     usesColor: true, defaults: { size: 2, hardness: 100, opacity: 100, antialias: true,
       ...lineStyleDefaults, ...textureStyleDefaults, ...strokeProfileDefaults,
-      curveMethod: 'dynamic' },
+      curveMethod: 'dynamic', uvMargin: 5 },
     controls: [
       { type: 'select', key: 'curveMethod', label: 'Method', options: [
         { value: 'dynamic', label: 'Dynamic' },
         { value: 'precise', label: 'Precise' }
       ] },
-      editableSize, hardness, opacity, antialias, ...textureStyleControls,
+      editableSize, hardness, opacity, antialias, uvMargin, ...textureStyleControls,
       ...strokeProfileControls] },
   { id: 'gradient', label: 'Gradient', iconUrl: gradientIcon,
     defaults: { startColor: { color: '#000000', alpha: 100 },

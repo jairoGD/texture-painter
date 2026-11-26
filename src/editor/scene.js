@@ -360,12 +360,15 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
   let previousHit = null;
   let previousMirrorHit = null;
   let previousPaintScreen = null;
+  let screenBrushCapture = null;
+  let screenBrushRadius = null;
   let strokeTool = null;
   let lineStartScreen = null;
   let lineEndScreen = null;
   let lineStartHit = null;
   let lineStartMirrorHit = null;
   let lineThrough = false;
+  let lineProjected = false;
   let lineThroughTarget = null;
   let gradientStart = null;
   let gradientEnd = null;
@@ -424,7 +427,9 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
     }
     const size = toolSettings[activeTool]?.size;
     const viewport = { width: rect.width, height: rect.height };
-    const diameter = activeTool === 'vertexBrush' || activeTool === 'vertexBlur' ?
+    const diameter = screenBrushRadius && activePointer !== null &&
+      (activeTool === 'brush' || activeTool === 'eraser' || activeTool === 'blur') ?
+      screenBrushRadius * 2 : activeTool === 'vertexBrush' || activeTool === 'vertexBlur' ?
       vertexBrushDiameter(hit, camera, viewport, size) :
       bitmapBrushDiameter(hit, camera, viewport, painter.paintCanvasSizeAt(hit), size);
     if (!diameter) { brushCursor.hidden = true; return; }
@@ -642,9 +647,80 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
       previousHit = null;
       previousMirrorHit = null;
       previousPaintScreen = null;
+      screenBrushRadius = null;
       strokeTool = kind;
     }
     const start = previousPaintScreen ?? end;
+    if (kind === 'blur' && options.mode !== 'smudge' &&
+        gestureSamplingMode === 'surface') {
+      const hit = initialHit !== undefined ? initialHit : hitTest(event);
+      const paintHit = hit ?? previousHit;
+      if (paintHit) {
+        screenBrushCapture ??= captureVisibleUv(renderer, camera, paintHit, paintMeshes);
+        const canvasSize = painter.paintCanvasSizeAt(paintHit);
+        if (screenBrushCapture && canvasSize) {
+          const rect = strokeRect ?? renderer.domElement.getBoundingClientRect();
+          const diameter = bitmapBrushDiameter(paintHit, camera,
+            { width: rect.width, height: rect.height }, canvasSize, options.size);
+          if (diameter || screenBrushRadius) {
+            screenBrushRadius ??= Math.max(0.75, diameter / 2);
+            previousHit = painter.paint(paintHit, kind, previousHit,
+              options, gestureSamplingMode, {
+                capture: screenBrushCapture,
+                center: { x: end.x - rect.left, y: end.y - rect.top },
+                previousCenter: previousPaintScreen ?
+                  { x: start.x - rect.left, y: start.y - rect.top } : null,
+                radius: screenBrushRadius
+              });
+          }
+          if (mirrorEnabled) {
+            const mirrorHits = initialHit !== undefined ? [initialHit] :
+              sampleScreenStroke(start, end, hitTestAt, 12);
+            for (const sample of previousPaintScreen ? mirrorHits.slice(1) : mirrorHits) {
+              const mirrored = mirrorHitAt(sample);
+              previousMirrorHit = mirrored ? painter.paint(mirrored, kind,
+                previousMirrorHit, options, gestureSamplingMode) : null;
+            }
+          }
+          previousPaintScreen = end;
+          return;
+        }
+      }
+    }
+    if (!vertexTool && (kind === 'brush' || kind === 'eraser')) {
+      const hit = initialHit !== undefined ? initialHit : hitTest(event);
+      const paintHit = hit ?? previousHit;
+      if (paintHit) {
+        screenBrushCapture ??= captureVisibleUv(renderer, camera, paintHit, paintMeshes);
+        const rect = strokeRect ?? renderer.domElement.getBoundingClientRect();
+        const viewport = { width: rect.width, height: rect.height };
+        const diameter = bitmapBrushDiameter(paintHit, camera, viewport,
+          painter.paintCanvasSizeAt(paintHit), options.size);
+        if (screenBrushCapture && (diameter || screenBrushRadius)) {
+          screenBrushRadius ??= Math.max(0.75, diameter / 2);
+          const projection = { capture: screenBrushCapture,
+            center: { x: end.x - rect.left, y: end.y - rect.top },
+            previousCenter: previousPaintScreen ?
+              { x: start.x - rect.left, y: start.y - rect.top } : null,
+            radius: screenBrushRadius *
+              (options.brushProfile === 'square' ? Math.SQRT2 : 1) };
+          previousHit = painter.paint(paintHit, kind, previousHit,
+            options, gestureSamplingMode, projection);
+          if (mirrorEnabled) {
+            const mirrorHits = initialHit !== undefined ? [initialHit] :
+              sampleScreenStroke(start, end, hitTestAt,
+                Math.max(2, Math.min(16, screenBrushRadius * 0.5)));
+            for (const sample of previousPaintScreen ? mirrorHits.slice(1) : mirrorHits) {
+              const mirrored = mirrorHitAt(sample);
+              previousMirrorHit = mirrored ? painter.paint(mirrored, kind,
+                previousMirrorHit, options, gestureSamplingMode) : null;
+            }
+          }
+          previousPaintScreen = end;
+          return;
+        }
+      }
+    }
     const hits = initialHit !== undefined ? [initialHit] : gestureSamplingMode === 'uv' ?
       [hitTest(event)] : sampleScreenStroke(start, end, hitTestAt, 2);
     for (const hit of previousPaintScreen && gestureSamplingMode === 'surface' ? hits.slice(1) : hits) {
@@ -656,8 +732,28 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
           renderer.domElement.getBoundingClientRect().height);
         continue;
       }
+      let projection = null;
+      if (hit && gestureSamplingMode === 'surface' &&
+          (kind === 'brush' || kind === 'eraser')) {
+        screenBrushCapture ??= captureVisibleUv(renderer, camera, hit, paintMeshes);
+        const rect = strokeRect ?? renderer.domElement.getBoundingClientRect();
+        const viewport = { width: rect.width, height: rect.height };
+        const position = hit.point.clone().project(camera);
+        const diameter = bitmapBrushDiameter(hit, camera, viewport,
+          painter.paintCanvasSizeAt(hit), options.size);
+        if (screenBrushCapture && (diameter || screenBrushRadius)) {
+          screenBrushRadius ??= Math.max(0.75, diameter / 2);
+          projection = {
+          capture: screenBrushCapture,
+          center: { x: (position.x + 1) * rect.width / 2,
+            y: (1 - position.y) * rect.height / 2 },
+          radius: screenBrushRadius *
+            (options.brushProfile === 'square' ? Math.SQRT2 : 1)
+          };
+        }
+      }
       previousHit = hit ? painter.paint(hit, kind, previousHit,
-        options, gestureSamplingMode) : null;
+        options, gestureSamplingMode, projection) : null;
       const mirrored = mirrorHitAt(hit);
       previousMirrorHit = mirrored ? painter.paint(mirrored, kind,
         previousMirrorHit, options, gestureSamplingMode) : null;
@@ -689,6 +785,14 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
       }));
       painter.updateLine(mirrorEnabled ?
         [...hitPaths, ...hitPaths.map((path) => path.map(mirrorHitAt))] : hitPaths);
+      return;
+    }
+    if (lineProjected) {
+      const rect = strokeRect ?? renderer.domElement.getBoundingClientRect();
+      const paths = lineStylePaths(lineStartScreen, end, toolSettings.line)
+        .map((path) => path.map((point) =>
+          ({ x: point.x - rect.left, y: point.y - rect.top })));
+      painter.updateProjectedLine(paths);
       return;
     }
     if (gestureSamplingMode === 'uv') {
@@ -909,6 +1013,25 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
 
   function commitCurve() {
     if (toolSettings.curve?.lineStyle === 'texture') return commitCurveTexture();
+    if (!mirrorEnabled && curveStartHit) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      const viewport = { width: rect.width, height: rect.height };
+      const diameter = bitmapBrushDiameter(curveStartHit, camera, viewport,
+        painter.paintCanvasSizeAt(curveStartHit), toolSettings.curve.size);
+      if (diameter) {
+        const capture = captureVisibleUv(renderer, camera, curveStartHit, paintMeshes);
+        const paths = styledPolylinePaths(curveScreenPoints(curvePoints, 2),
+          toolSettings.curve).map((path) => path.map((point) =>
+            ({ x: point.x - rect.left, y: point.y - rect.top })));
+        if (capture && paths[0]?.length && painter.beginProjectedLine(curveStartHit,
+          toolSettings.curve, capture, Math.max(0.75, diameter / 2) *
+            (toolSettings.curve.brushProfile === 'square' ? Math.SQRT2 : 1),
+          paths[0][0])) {
+          painter.updateProjectedLine(paths);
+          return painter.commitLine();
+        }
+      }
+    }
     if (!curveStartHit || !painter.beginLine(curveStartHit, toolSettings.curve,
       mirrorHitAt(curveStartHit), curveMode, true)) return false;
     const paths = styledPolylinePaths(curveScreenPoints(curvePoints, 2), toolSettings.curve);
@@ -1057,7 +1180,8 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
           { size: settings.size, opacity: settings.opacity,
             antialias: settings.antialias, seamless: settings.seamlessTexture,
             flip: settings.flipTexture, brushProfile: settings.brushProfile,
-            taperAmount: settings.taperAmount }, visibleUv, mirror));
+            taperAmount: settings.taperAmount, uvMargin: settings.uvMargin },
+          visibleUv, mirror));
   }
 
   function commitStamp(settings, targetId, startHit, start, end) {
@@ -1471,12 +1595,15 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
     previousHit = null;
     previousMirrorHit = null;
     previousPaintScreen = null;
+    screenBrushCapture = null;
+    screenBrushRadius = null;
     strokeTool = null;
     lineStartScreen = null;
     lineEndScreen = null;
     lineStartHit = null;
     lineStartMirrorHit = null;
     lineThrough = false;
+    lineProjected = false;
     lineThroughTarget = null;
     const hit = hitTest(event);
     if (activeTool === 'faces' || activeTool === 'vertexFaces' ||
@@ -1590,7 +1717,21 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
         if (lineThroughTarget) previewLineAt(event);
       } else {
         const mirrored = mirrorHitAt(hit);
-        const canStart = toolSettings.line?.lineStyle === 'texture' ?
+        let canStart = false;
+        if (!mirrorEnabled && hit &&
+            toolSettings.line?.lineStyle !== 'texture') {
+          const rect = strokeRect ?? renderer.domElement.getBoundingClientRect();
+          const diameter = bitmapBrushDiameter(hit, camera,
+            { width: rect.width, height: rect.height },
+            painter.paintCanvasSizeAt(hit), toolSettings.line.size);
+          if (diameter) lineProjected = painter.beginProjectedLine(hit,
+            toolSettings.line, captureVisibleUv(renderer, camera, hit, paintMeshes),
+            Math.max(0.75, diameter / 2) *
+              (toolSettings.line.brushProfile === 'square' ? Math.SQRT2 : 1),
+            { x: event.clientX - rect.left, y: event.clientY - rect.top });
+          canStart = lineProjected;
+        }
+        if (!canStart) canStart = toolSettings.line?.lineStyle === 'texture' ?
           hit && painter.targetIdAt(hit) === selectedTargetId :
           painter.beginLine(hit, toolSettings.line, mirrored, gestureSamplingMode);
         if (canStart) {
@@ -1707,6 +1848,8 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
     previousHit = null;
     previousMirrorHit = null;
     previousPaintScreen = null;
+    screenBrushCapture = null;
+    screenBrushRadius = null;
     strokeTool = null;
     if (pointerAction === 'faces' || pointerAction === 'vertexFaces' ||
         pointerAction === 'vertexSelect') {
@@ -1833,6 +1976,7 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
     lineStartHit = null;
     lineStartMirrorHit = null;
     lineThrough = false;
+    lineProjected = false;
     lineThroughTarget = null;
     lastLassoScreen = null;
     lassoStartScreen = null;
@@ -2329,6 +2473,7 @@ export function createScene(host, { onColorPicked, onSelectionChanged, onGraphTa
     getImageInfo: painter.getImageInfo,
     getModelFile: () => modelFile,
     getModelSource: () => ({ ...modelSource }),
+    getTextureResolution: () => textureResolution,
     getTexturePreview: painter.getCompositePreview,
     getExportTextures: painter.getExportTextures,
     canFilter: painter.canFilter,

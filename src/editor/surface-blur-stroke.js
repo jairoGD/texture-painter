@@ -1,5 +1,7 @@
 // A small, mesh-connected blur region. UV seam portals behave like ordinary
 // neighbours, so one dab reads AND writes on both sides of a seam.
+import { screenBrushCoverage } from './screen-brush-projection.js';
+
 const TILE = 64;
 
 export function blurTouchesSeam(topology, point, previous, radius, reach, width, height) {
@@ -25,13 +27,16 @@ export function blurTouchesSeam(topology, point, previous, radius, reach, width,
 }
 
 export function blurSurfaceStroke({ surface, point, previous, options, mask, isolateBlur,
-  topology, faceIndex }) {
+  topology, faceIndex, projection }) {
   const { canvas, context } = surface;
   const width = canvas.width, height = canvas.height;
   const radius = Math.max(1, options.size / 2);
   const sigma = Math.max(0.5, options.spread / 3);
   const halo = Math.ceil(sigma * 3);
-  const limit = Math.ceil(radius + halo);
+  const projected = projection?.capture ? screenBrushCoverage(projection.capture,
+    projection.center, projection.radius, topology, width, height,
+    options.hardness, mask?.alpha ?? null, projection.previousCenter) : null;
+  const limit = projected ? halo : Math.ceil(radius + halo);
   const from = previous ?? point;
   const steps = Math.max(1, Math.ceil(Math.hypot(point.x - from.x, point.y - from.y)));
   const ids = [];
@@ -47,7 +52,9 @@ export function blurSurfaceStroke({ surface, point, previous, options, mask, iso
     distances.push(distance);
     queue.push(ids.length - 1);
   };
-  for (let step = 0; step <= steps; step++) {
+  if (projected) {
+    for (const pixel of projected.keys()) add(pixel, 0);
+  } else for (let step = 0; step <= steps; step++) {
     const t = step / steps;
     const x = Math.floor(from.x + (point.x - from.x) * t);
     const y = Math.floor(from.y + (point.y - from.y) * t);
@@ -129,10 +136,12 @@ export function blurSurfaceStroke({ surface, point, previous, options, mask, iso
   const changedPixels = [];
   for (let i = 0; i < count; i++) {
     const distance = distances[i];
-    if (distance >= radius) continue;
+    if (projected ? !projected.has(ids[i]) : distance >= radius) continue;
     const edge = options.hardness >= 100 || distance <= innerRadius ? 1 :
       1 - Math.max(0, Math.min(1, (distance - innerRadius) / (radius - innerRadius)));
-    const falloff = edge * edge * (3 - 2 * edge);
+    const projectedEdge = projected?.get(ids[i]);
+    const weight = projected ? projectedEdge : edge;
+    const falloff = weight * weight * (3 - 2 * weight);
     const coverage = mask ? mask.alpha[ids[i]] / 255 : 1;
     const mix = strength * falloff * coverage;
     if (!mix) continue;
